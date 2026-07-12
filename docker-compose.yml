@@ -1,43 +1,99 @@
 services:
-  postgres:
+  postgres-app:
     image: postgres:16-alpine
-    container_name: postgres
+    container_name: rentkeeper-postgres-app
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: postgres
+      POSTGRES_USER: app_user
+      POSTGRES_PASSWORD: app_password
+      POSTGRES_DB: rentkeeper
     volumes:
-      - postgres_data:/var/lib/postgresql/data
-      - ./docker/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh
+      - postgres_app_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ['CMD-SHELL', 'pg_isready -U app_user -d rentkeeper']
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  postgres-keycloak:
+    image: postgres:16-alpine
+    container_name: rentkeeper-postgres-keycloak
+    environment:
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: keycloak_password
+      POSTGRES_DB: keycloak
+    volumes:
+      - postgres_keycloak_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U keycloak -d keycloak']
       interval: 5s
       timeout: 5s
       retries: 5
 
   redis:
     image: redis:7-alpine
-    container_name: redis
+    container_name: rentkeeper-redis
     command: redis-server --appendonly yes
     volumes:
       - redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.6.3
-    container_name: keycloak
+    image: quay.io/keycloak/keycloak:26.3
+    container_name: rentkeeper-keycloak
+    command: start-dev --import-realm
     environment:
-      KEYCLOAK_ADMIN: admin
-      KEYCLOAK_ADMIN_PASSWORD: 1234
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_BOOTSTRAP_ADMIN_USERNAME:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD:-admin}
       KC_DB: postgres
-      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
-      KC_DB_USERNAME: postgres
-      KC_DB_PASSWORD: postgres
+      KC_DB_URL: jdbc:postgresql://postgres-keycloak:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: keycloak_password
+      KC_HEALTH_ENABLED: 'true'
+      KC_METRICS_ENABLED: 'true'
+      KC_HOSTNAME: http://localhost:8080
     volumes:
-      - ./docker/keycloak/realm.json:/opt/keycloak/data/import/realm.json
+      - ./docker/keycloak/rentkeeper-realm.json:/opt/keycloak/data/import/rentkeeper-realm.json
     depends_on:
-      postgres:
+      postgres-keycloak:
         condition: service_healthy
 
+  api:
+    build: .
+    container_name: rentkeeper-api
+    profiles: ['full']
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://app_user:app_password@postgres-app:5432/rentkeeper
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      KEYCLOAK_BASE_URL: http://keycloak:8080
+      KEYCLOAK_ISSUER_URL: http://localhost:8080/realms/rentkeeper
+      KEYCLOAK_REALM: rentkeeper
+      KEYCLOAK_AUTH_CLIENT_ID: rentkeeper-backend-auth
+      KEYCLOAK_AUTH_CLIENT_SECRET: ${KEYCLOAK_AUTH_CLIENT_SECRET:-dev-only-backend-auth-secret}
+      KEYCLOAK_ADMIN_CLIENT_ID: rentkeeper-admin
+      KEYCLOAK_ADMIN_CLIENT_SECRET: ${KEYCLOAK_ADMIN_CLIENT_SECRET:-dev-only-admin-secret}
+      KEYCLOAK_HEALTH_URL: http://keycloak:9000/health/ready
+      JWT_AUDIENCE: rentkeeper-api
+      AUTH_ACCESS_TOKEN_DENYLIST_ENABLED: 'true'
+      AUTH_USER_CONTEXT_CACHE_TTL_SECONDS: 60
+      AUTH_ALLOW_ADMIN_PUBLIC_SIGNUP: 'false'
+    ports:
+      - '3000:3000'
+    depends_on:
+      postgres-app:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      keycloak:
+        condition: service_started
+
 volumes:
-  postgres_data:
+  postgres_app_data:
+  postgres_keycloak_data:
   redis_data:
