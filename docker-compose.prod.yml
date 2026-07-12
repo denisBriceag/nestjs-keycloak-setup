@@ -1,8 +1,0 @@
-services:
-  keycloak:
-    command: start --import-realm
-    environment:
-      KC_HOSTNAME_URL: https://auth.yourdomain.com
-      KC_PROXY_HEADERS: xforwarded
-      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
-      KC_DB_PASSWORD: ${DB_PASSWORD}

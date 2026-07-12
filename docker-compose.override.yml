@@ -1,13 +1,13 @@
 services:
-  postgres:
+  postgres-app:
     ports:
-      - "5433:5432"
+      - '5433:5432'
 
   redis:
     ports:
-      - "6379:6379"
+      - '6379:6379'
 
   keycloak:
     ports:
-      - "8080:8080"
-    command: start-dev --import-realm
+      - '8080:8080'
+      - '9000:9000'

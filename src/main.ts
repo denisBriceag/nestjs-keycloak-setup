@@ -1,66 +1,78 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
 import { NestFactory } from '@nestjs/core';
+import { ConfigService } from '@nestjs/config';
 import { ValidationPipe } from '@nestjs/common';
-import { HttpAdapterHost } from '@nestjs/core';
-import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
+import { NestExpressApplication } from '@nestjs/platform-express';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 
 import helmet from 'helmet';
 
 import { AppModule } from './app.module';
-import { TypeOrmExceptionFilter } from './core/exceptions/typeorm-exception.filter';
-import { KeycloakExceptionFilter } from './core/exceptions/keycloak-exception.filter';
-import { HttpExceptionFilter } from './core/exceptions/http-exception.filter';
-import { validationFactory } from './core/exceptions/validation-factory.filter';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
-  const httpAdapterHost = app.get(HttpAdapterHost);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  const config = app.get(ConfigService);
 
-  app.use(
-    helmet({
-      contentSecurityPolicy: process.env.NODE_ENV === 'production',
-    }),
-  );
+  /**
+   * Behind a reverse proxy/LB: derive client IPs from X-Forwarded-For for rate limiting.
+   * */
+  if (config.getOrThrow<boolean>('TRUST_PROXY')) {
+    app.set('trust proxy', 1);
+  }
 
-  const allowedOrigins =
-    process.env.ALLOWED_ORIGINS?.split(',').filter(Boolean) ?? [];
+  app.use(helmet());
 
-  app.enableCors({
-    origin: allowedOrigins.length > 0 ? allowedOrigins : true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-request-id'],
-    exposedHeaders: ['x-request-id'],
-    credentials: true,
-  });
-
-  app.useGlobalFilters(
-    new TypeOrmExceptionFilter(httpAdapterHost),
-    new KeycloakExceptionFilter(httpAdapterHost),
-    new HttpExceptionFilter(httpAdapterHost),
-  );
+  app.setGlobalPrefix('api');
 
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
       forbidNonWhitelisted: true,
-      exceptionFactory: validationFactory,
+      transform: true,
     }),
   );
 
+  /**
+   * Mobile-only API: CORS stays closed unless origins are explicitly allowed.
+   * */
+  const allowedOrigins =
+    config
+      .get<string>('ALLOWED_ORIGINS')
+      ?.split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean) ?? [];
+
+  app.enableCors({
+    origin: allowedOrigins.length > 0 ? allowedOrigins : false,
+    methods: ['GET', 'POST', 'PATCH', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-request-id'],
+    exposedHeaders: ['x-request-id'],
+  });
+
+  const { version } = JSON.parse(
+    readFileSync(join(__dirname, '..', 'package.json'), 'utf8'),
+  ) as { version: string };
+
   SwaggerModule.setup(
-    'docs',
+    'api/docs',
     app,
     SwaggerModule.createDocument(
       app,
       new DocumentBuilder()
-        .setTitle('Auth API')
-        .setDescription('Keycloak authentication API for web and mobile')
-        .setVersion('1.0')
+        .setTitle('RentKeeper API')
+        .setDescription('RentKeeper mobile app REST API')
+        .setVersion(version)
         .addBearerAuth()
         .build(),
     ),
   );
 
-  await app.listen(process.env.PORT ?? 3000);
+  await app.listen(config.getOrThrow<number>('PORT'));
 }
 
-bootstrap().catch((err) => console.error(err));
+bootstrap().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
