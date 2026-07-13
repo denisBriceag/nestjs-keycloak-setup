@@ -28,6 +28,7 @@ export class RolesGuard implements CanActivate {
     const { currentUser } = context
       .switchToHttp()
       .getRequest<{ currentUser?: CurrentUserContext }>();
+
     if (!currentUser) {
       throw new AppException(
         ErrorCodes.UNAUTHORIZED,
@@ -46,6 +47,7 @@ export class RolesGuard implements CanActivate {
         HttpStatus.FORBIDDEN,
       );
     }
+
     return true;
   }
 }

@@ -1,10 +1,12 @@
 import { AuthService } from './auth.service';
-import { UserRole } from '../../../modules/users/enums/user-role.enum';
-import { UserStatus } from '../../../modules/users/enums/user-status.enum';
-import { SubscriptionPlan } from '../../../modules/users/enums/subscription-plan.enum';
-import { ErrorCodes } from '../../../common/errors/error-codes';
-import { AppException } from '../../../common/errors/app.exception';
-import { User } from '../../../modules/users/entities/user.entity';
+
+import { UserRole } from '@modules/users/enums/user-role.enum';
+import { UserStatus } from '@modules/users/enums/user-status.enum';
+import { SubscriptionPlan } from '@modules/users/enums/subscription-plan.enum';
+import { User } from '@modules/users/entities/user.entity';
+
+import { ErrorCodes } from '@common/errors/error-codes';
+import { AppException } from '@common/errors/app.exception';
 
 export const dbUser = (overrides: Partial<User> = {}): User => ({
   id: 'u1',
@@ -53,6 +55,7 @@ export function makeMocks(
     },
     keycloakTokens: {
       passwordGrant: jest.fn(),
+      refreshGrant: jest.fn(),
       logout: jest.fn().mockResolvedValue(true),
     },
     loginAttempts: {
@@ -310,5 +313,88 @@ describe('AuthService.logout', () => {
     });
     expect(mocks.keycloakTokens.logout).not.toHaveBeenCalled();
     expect(mocks.redis.del).toHaveBeenCalledWith('auth:context:kc-sub');
+  });
+});
+
+describe('AuthService.refresh', () => {
+  const tokenPayload = { sub: 'kc-sub', jti: 'jti-refresh' };
+  const accessToken = `h.${Buffer.from(JSON.stringify(tokenPayload)).toString('base64url')}.s`;
+  const refreshTokens = {
+    access_token: accessToken,
+    refresh_token: 'new-refresh',
+    expires_in: 300,
+    refresh_expires_in: 1800,
+    token_type: 'Bearer',
+  };
+  const dto = { refreshToken: 'old-refresh' };
+
+  it('returns camelCase tokens + user on success', async () => {
+    const { service, mocks } = makeService();
+    mocks.keycloakTokens.refreshGrant.mockResolvedValueOnce(refreshTokens);
+
+    const result = await service.refresh(dto);
+
+    expect(mocks.keycloakTokens.refreshGrant).toHaveBeenCalledWith(
+      'old-refresh',
+    );
+    expect(result.accessToken).toBe(accessToken);
+    expect(result.refreshToken).toBe('new-refresh');
+    expect(result.expiresIn).toBe(300);
+    expect(result.refreshExpiresIn).toBe(1800);
+    expect(result.tokenType).toBe('Bearer');
+    expect(result.user.id).toBe('u1');
+  });
+
+  it('does NOT call updateLastLogin, resetSignIn, or redis.setex (refresh is not a login)', async () => {
+    const { service, mocks } = makeService();
+    mocks.keycloakTokens.refreshGrant.mockResolvedValueOnce(refreshTokens);
+
+    await service.refresh(dto);
+
+    expect(mocks.users.updateLastLogin).not.toHaveBeenCalled();
+    expect(mocks.loginAttempts.resetSignIn).not.toHaveBeenCalled();
+    expect(mocks.redis.setex).not.toHaveBeenCalled();
+  });
+
+  it('revokes and throws APP_USER_NOT_FOUND when the local user is missing', async () => {
+    const { service, mocks } = makeService();
+    mocks.keycloakTokens.refreshGrant.mockResolvedValueOnce(refreshTokens);
+    mocks.users.findByKeycloakSub.mockResolvedValueOnce(null);
+
+    await expect(service.refresh(dto)).rejects.toMatchObject({
+      code: ErrorCodes.APP_USER_NOT_FOUND,
+      message: 'This account is not active in RentKeeper.',
+    });
+    expect(mocks.keycloakTokens.logout).toHaveBeenCalledWith('new-refresh');
+  });
+
+  it('revokes and throws USER_BLOCKED when the user is not ACTIVE', async () => {
+    const { service, mocks } = makeService();
+    mocks.keycloakTokens.refreshGrant.mockResolvedValueOnce(refreshTokens);
+    mocks.users.findByKeycloakSub.mockResolvedValueOnce(
+      dbUser({ status: UserStatus.BLOCKED }),
+    );
+
+    await expect(service.refresh(dto)).rejects.toMatchObject({
+      code: ErrorCodes.USER_BLOCKED,
+      message: 'This account is not active.',
+    });
+    expect(mocks.keycloakTokens.logout).toHaveBeenCalledWith('new-refresh');
+  });
+
+  it('propagates the UNAUTHORIZED error from refreshGrant on invalid refresh token', async () => {
+    const { service, mocks } = makeService();
+    mocks.keycloakTokens.refreshGrant.mockRejectedValueOnce(
+      new AppException(
+        ErrorCodes.UNAUTHORIZED,
+        'Invalid or expired refresh token.',
+        401,
+      ),
+    );
+
+    await expect(service.refresh(dto)).rejects.toMatchObject({
+      code: ErrorCodes.UNAUTHORIZED,
+    });
+    expect(mocks.keycloakTokens.logout).not.toHaveBeenCalled();
   });
 });

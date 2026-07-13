@@ -24,9 +24,13 @@ export class TokenDenylistService {
   async denylistAccessToken(token: string): Promise<void> {
     if (!this._enabled) return;
     const payload = decodeJwtPayload(token);
+
     if (!payload.jti || !payload.exp) return;
+
     const ttlSeconds = payload.exp - Math.floor(Date.now() / 1000);
+
     if (ttlSeconds <= 0) return;
+
     await this._redis.setex(
       `${DENYLIST_PREFIX}${payload.jti}`,
       ttlSeconds,
@@ -36,6 +40,7 @@ export class TokenDenylistService {
 
   async isDenylisted(jti: string | undefined): Promise<boolean> {
     if (!this._enabled || !jti) return false;
+
     return this._redis.exists(`${DENYLIST_PREFIX}${jti}`);
   }
 }

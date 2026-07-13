@@ -20,6 +20,7 @@ import {
 import { AuthService } from '../services/auth/auth.service';
 import { SignUpDto } from '../dto/sign-up.dto';
 import { SignInDto } from '../dto/sign-in.dto';
+import { RefreshDto } from '../dto/refresh.dto';
 import { LogoutDto } from '../dto/logout.dto';
 import { AuthGuard } from '../guards/auth.guard';
 import { CurrentUser } from '../decorators/current-user.decorator';
@@ -48,6 +49,15 @@ export class AuthController {
   @ApiOkResponse({ description: 'Keycloak tokens + app user profile' })
   signIn(@Body() dto: SignInDto, @Ip() ip: string) {
     return this._authService.signIn(dto, ip);
+  }
+
+  @Post('refresh')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { ttl: 60_000, limit: 30 } })
+  @ApiOperation({ summary: 'Exchange a refresh token for a new token set' })
+  @ApiOkResponse({ description: 'New Keycloak tokens + app user profile' })
+  refresh(@Body() dto: RefreshDto) {
+    return this._authService.refresh(dto);
   }
 
   @Post('logout')

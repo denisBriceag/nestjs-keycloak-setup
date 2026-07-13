@@ -19,6 +19,7 @@ import { TokenDenylistService } from '../token-denylist/token-denylist.service';
 import type { KeycloakTokenResponse } from '../../interfaces/keycloak-token.interface';
 import { SignUpDto } from '../../dto/sign-up.dto';
 import { SignInDto } from '../../dto/sign-in.dto';
+import { RefreshDto } from '../../dto/refresh.dto';
 import { LogoutDto } from '../../dto/logout.dto';
 import { decodeJwtPayload } from '../../utils/jwt.util';
 import type { CurrentUserContext } from '../../interfaces/current-user-context.interface';
@@ -54,6 +55,7 @@ export class AuthService {
     await this._loginAttempts.assertSignUpAllowed(ip);
 
     const role = dto.role ?? UserRole.LANDLORD;
+
     if (role === UserRole.ADMIN && !this._allowAdminPublicSignup) {
       throw new AppException(
         ErrorCodes.ADMIN_SIGNUP_NOT_ALLOWED,
@@ -173,6 +175,41 @@ export class AuthService {
     };
   }
 
+  async refresh(dto: RefreshDto): Promise<SignInResponse> {
+    const tokens = await this._keycloakTokens.refreshGrant(dto.refreshToken);
+
+    const { sub } = decodeJwtPayload(tokens.access_token);
+    const user = await this._usersService.findByKeycloakSub(sub);
+
+    if (!user) {
+      await this._keycloakTokens.logout(tokens.refresh_token);
+
+      throw new AppException(
+        ErrorCodes.APP_USER_NOT_FOUND,
+        'This account is not active in RentKeeper.',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+
+    if (user.status !== UserStatus.ACTIVE) {
+      await this._keycloakTokens.logout(tokens.refresh_token);
+      throw new AppException(
+        ErrorCodes.USER_BLOCKED,
+        'This account is not active.',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+
+    return {
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token,
+      expiresIn: tokens.expires_in,
+      refreshExpiresIn: tokens.refresh_expires_in,
+      tokenType: tokens.token_type,
+      user: UserResponseDto.from(user),
+    };
+  }
+
   async logout(
     user: CurrentUserContext,
     accessToken: string,
@@ -186,9 +223,11 @@ export class AuthService {
     }
 
     const keysToClear = [`auth:context:${user.keycloakSub}`];
+
     if (dto.deviceId) {
       keysToClear.unshift(`auth:session:${user.userId}:${dto.deviceId}`);
     }
+
     await this._redis.del(...keysToClear);
 
     return { success: true };

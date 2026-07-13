@@ -181,6 +181,7 @@ export class AuthGuard implements CanActivate {
         JSON.stringify(currentUser),
       );
     }
+
     return currentUser;
   }
 }

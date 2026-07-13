@@ -4,77 +4,9 @@ NestJS backend for the RentKeeper / Domly mobile app (React Native Expo). REST A
 
 > **AI rules:** LLM-facing documentation (architecture decisions, naming conventions, error-handling rules, auth flow details) lives in [`CLAUDE.md`](./CLAUDE.md) and [`docs/rules/`](./docs/rules/). These files are auto-loaded by Claude Code on every session and imported into the model's context.
 
-## Authentication Architecture
+## Authentication
 
-The mobile app renders its own native sign-in and sign-up forms. It never sees a browser, a Keycloak-hosted page, a client secret, or any Keycloak URL. All identity operations are handled server-side by this API.
-
-NestJS communicates with Keycloak through `@nestjs/axios` (HttpModule) using two dedicated Keycloak clients:
-
-- **`rentkeeper-backend-auth`** — confidential client with Direct Access Grants enabled. Exchanges the user's email and password for Keycloak tokens on behalf of the mobile app.
-- **`rentkeeper-admin`** — service account with `manage-users` and `view-realm` roles. Used to provision and query users in Keycloak independently of the user's session.
-
-**Two sources of truth, both required:**
-Keycloak (backed by its own PostgreSQL instance) stores identities and credentials. The application PostgreSQL stores product users, their roles, and preferences. A Keycloak identity without a matching ACTIVE record in the application database cannot sign in or call any protected endpoint — auth checks both.
-
-**Redis is used for:**
-- Login attempt counters and email/IP lockouts (`auth:lockout:*`)
-- Access-token denylist on logout (`auth:denylist:access:{jti}`)
-- Keycloak admin-token cache
-- Optional user-context cache (`AUTH_USER_CONTEXT_CACHE_TTL_SECONDS`)
-- Session metadata (`auth:session:{userId}:{deviceId}`)
-
-**Roles:** `ADMIN`, `LANDLORD` (default for new sign-ups at MVP), `TENANT`. Role-based access control uses the application database role, not Keycloak roles.
-
-**API style:** global `/api` prefix, no versioned path segment (`/api/v1` is intentionally absent).
-
-### Why this native flow — security tradeoffs
-
-Direct Access Grants (Resource Owner Password Credentials — ROPC) is deprecated in OAuth 2.1 because the application handles the user's raw credentials. This flow is adopted deliberately here as a **trusted first-party mobile architecture**: no browser redirect UX, no Keycloak-hosted login pages, full native form control.
-
-**Mitigations in place:**
-- TLS-only in production — credentials never travel over plaintext
-- Server-side brute-force protection in both Keycloak (failure factor 5) and Redis (configurable per-email failure windows and lockouts)
-- Application-level per-IP and per-device rate limits
-- No client secret embedded in the mobile app binary
-- Access-token denylist on logout (`AUTH_ACCESS_TOKEN_DENYLIST_ENABLED`, default `true`)
-- CORS is fail-closed: `ALLOWED_ORIGINS` empty (the default) means no browser origin is permitted; deliberate for a mobile-native API
-
-**Known costs:**
-- No SSO or MFA through Keycloak login pages for this flow — password handling responsibility rests with this API
-- `AUTH_ACCESS_TOKEN_DENYLIST_ENABLED=false` disables the denylist; logout then only revokes the refresh token, and access tokens remain valid until their natural expiry (~5 minutes)
-- `AUTH_USER_CONTEXT_CACHE_TTL_SECONDS` (default 60): blocking a user in the application database may take up to the TTL before it propagates to in-flight protected requests; set to `0` to disable caching and make blocks immediate at the cost of a database read on every request
-
-### Adding Apple / Google / Facebook later
-
-The contract for native social-login providers is defined in `src/auth/interfaces/native-auth-provider.interface.ts`. Placeholder provider stubs exist under `src/auth/providers/` (Apple, Google, Facebook).
-
-The intended future flow, as documented in the interface file:
-1. Mobile app obtains an Apple/Google/Facebook identity token natively.
-2. Mobile app POSTs the token to this API.
-3. The NestJS provider validates the token server-side and returns a `NormalizedIdentity`.
-4. `AuthService` finds or creates the local app user, links or creates the Keycloak identity, and establishes a Keycloak-compatible session.
-
-Keycloak tokens are never fabricated — the Keycloak session is always established through the Keycloak API, not by minting tokens manually.
-
----
-
-## Endpoints
-
-All routes are prefixed with `/api`.
-
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| `POST` | `/api/auth/sign-up` | None | Register a new account. Creates the Keycloak identity and the application user; does not return tokens — the app must sign in separately. |
-| `POST` | `/api/auth/sign-in` | None | Authenticate with email and password. Returns Keycloak access + refresh tokens and the app user profile. |
-| `POST` | `/api/auth/logout` | Bearer | Revoke the refresh token in Keycloak, add the access token's `jti` to the Redis denylist, and clear the user-context cache entry. |
-| `GET` | `/api/me` | Bearer | Return the authenticated user's application profile. |
-| `PATCH` | `/api/me/preferences` | Bearer | Update user preferences: language, currency, country, timezone. |
-| `GET` | `/api/health` | None | Overall health — checks application PostgreSQL, Redis, and Keycloak. Same checks as `/ready`. |
-| `GET` | `/api/health/live` | None | Liveness probe — confirms the process is up (no dependency checks). |
-| `GET` | `/api/health/ready` | None | Readiness probe — checks application PostgreSQL, Redis, and Keycloak. |
-| `GET` | `/api/docs` | None | Swagger UI (interactive API documentation). |
-
-The JWT guard validates both the token issuer (`KEYCLOAK_ISSUER_URL`) and the audience (`JWT_AUDIENCE`, value `rentkeeper-api`) via JWKS. Tokens missing the `rentkeeper-api` audience are rejected even if otherwise valid Keycloak tokens.
+Native email/password auth for mobile, mediated server-side through Keycloak. The complete reference — endpoints, architecture, security tradeoffs, and the social-login roadmap — lives in [`docs/rules/authentication.md`](docs/rules/authentication.md).
 
 ---
 
@@ -131,57 +63,15 @@ Both `migration:run` and `migration:revert` use `src/core/database/run-migration
 
 ---
 
-## Rate Limiting
-
-Rate limiting is layered: a global throttler guards all routes, Redis-backed counters guard sign-in and sign-up specifically, and Keycloak's built-in brute-force protection adds a further layer.
-
-### Framework-level per-route throttles
-
-Independent of Redis-backed counters, NestJS enforces framework-level throttles on each endpoint via `@Throttle()`:
-- **Sign-up:** 10 requests per IP per 60 seconds
-- **Sign-in:** 15 requests per IP per 60 seconds
-- **Logout:** 30 requests per IP per 60 seconds
-
-A 429 (Too Many Requests) may be returned from either this layer or the global throttler below.
-
-### Global throttler (all routes)
-
-| Scope | Limit | Window |
-|-------|-------|--------|
-| Per IP | 100 requests | 1 minute |
-
-### Sign-in rate limits
-
-| Scope | Limit | Window | Effect when exceeded |
-|-------|-------|--------|----------------------|
-| Failed attempts per email | `AUTH_SIGN_IN_MAX_FAILURES` (default 5) | `AUTH_SIGN_IN_FAILURE_WINDOW_SECONDS` (default 600 s / 10 min) | `423 Locked` for `AUTH_LOCKOUT_SECONDS` (default 600 s) |
-| Requests per IP | `AUTH_SIGN_IN_MAX_PER_IP_PER_MINUTE` (default 10) | 1 minute | `423 Locked` |
-| Requests per device ID | 20 | 10 minutes | `429 Too Many Requests` |
-
-*Per-IP sign-in flooding returns 423 (Locked) and sets an IP lockout, mirroring the email lockout behavior. Sign-up and device flooding use 429.*
-
-### Sign-up rate limits
-
-| Scope | Limit | Window | Effect when exceeded |
-|-------|-------|--------|----------------------|
-| Requests per IP | `AUTH_SIGN_UP_MAX_PER_IP_PER_MINUTE` (default 3) | 1 minute | `429 Too Many Requests` |
-| Requests per IP | `AUTH_SIGN_UP_MAX_PER_IP_PER_HOUR` (default 10) | 1 hour | `429 Too Many Requests` |
-
-Keycloak brute-force protection is also enabled on the `rentkeeper` realm (failure factor 5), providing a second independent lockout layer that operates at the identity-provider level.
-
-All `AUTH_*` env vars above are tunable without code changes — see the environment variable table below.
-
----
-
 ## Tests
 
-Unit tests (92 tests, no external dependencies):
+Unit tests (128 tests, no external dependencies):
 
 ```bash
 pnpm test
 ```
 
-End-to-end tests (16 tests — require the Docker Compose infra to be running and Node 24):
+End-to-end tests (18 tests — require the Docker Compose infra to be running and Node 24):
 
 ```bash
 docker compose up -d   # if not already running
@@ -193,7 +83,17 @@ Additional test commands:
 ```bash
 pnpm test:watch    # unit tests in watch mode
 pnpm test:cov      # unit tests with coverage report
+pnpm lint:ci       # lint without --fix (what CI runs — fails instead of mutating files)
 ```
+
+## Continuous Integration
+
+`.github/workflows/ci.yml` runs two jobs:
+
+1. **checks** — `pnpm lint:ci`, `pnpm build`, `pnpm test` (Node from `.nvmrc`, pnpm 9, frozen lockfile).
+2. **e2e** — starts the repo's own Docker Compose stack (both Postgres instances, Redis, Keycloak with realm import), waits for Keycloak readiness, runs `pnpm migration:run`, then `pnpm test:e2e`. Tears the stack down afterwards.
+
+Triggers: every **pull request to `main`** (any branch name), and **pushes** to `main` or `feat/**` branches. A plain push to a branch without the `feat/` prefix does not start CI on its own — open a PR to get a run. Concurrent runs on the same ref cancel the older one.
 
 ---
 

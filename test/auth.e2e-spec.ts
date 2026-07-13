@@ -41,6 +41,15 @@ interface SignInBody {
   user: { email: string };
 }
 
+interface RefreshBody {
+  accessToken: string;
+  refreshToken: string;
+  tokenType: string;
+  expiresIn: number;
+  refreshExpiresIn: number;
+  user: { email: string };
+}
+
 interface ProfileBody {
   id: string;
   email: string;
@@ -88,6 +97,9 @@ describe('Auth (e2e) — requires docker compose infra', () => {
 
   const signIn = (body: Record<string, unknown>) =>
     request(httpServer(app)).post('/api/auth/sign-in').send(body);
+
+  const refresh = (body: Record<string, unknown>) =>
+    request(httpServer(app)).post('/api/auth/refresh').send(body);
 
   it('signs up a landlord by default', async () => {
     const res = await signUp({
@@ -157,6 +169,38 @@ describe('Auth (e2e) — requires docker compose infra', () => {
     });
     expect(res.status).toBe(401);
     expect((res.body as ErrorBody).code).toBe('INVALID_CREDENTIALS');
+  });
+
+  describe('POST /api/auth/refresh', () => {
+    it('returns new tokens and the new accessToken works on /api/me', async () => {
+      // Fresh sign-in: keeps the suite-level accessToken/refreshToken intact
+      // for the logout test further down.
+      const signedIn = await signIn({ email: landlordEmail, password });
+      expect(signedIn.status).toBe(200);
+      const { refreshToken: freshRefresh } = signedIn.body as SignInBody;
+
+      const res = await refresh({ refreshToken: freshRefresh });
+      expect(res.status).toBe(200);
+      const body = res.body as RefreshBody;
+      expect(body.accessToken).toBeDefined();
+      expect(body.refreshToken).toBeDefined();
+      expect(body.tokenType).toBe('Bearer');
+      expect(body.expiresIn).toBeGreaterThan(0);
+      expect(body.refreshExpiresIn).toBeGreaterThan(0);
+      expect(body.user.email).toBe(landlordEmail);
+
+      const me = await request(httpServer(app))
+        .get('/api/me')
+        .set('Authorization', `Bearer ${body.accessToken}`);
+      expect(me.status).toBe(200);
+      expect((me.body as ProfileBody).email).toBe(landlordEmail);
+    });
+
+    it('returns 401 UNAUTHORIZED for a garbage refresh token', async () => {
+      const res = await refresh({ refreshToken: 'garbage-not-a-token' });
+      expect(res.status).toBe(401);
+      expect((res.body as ErrorBody).code).toBe('UNAUTHORIZED');
+    });
   });
 
   it('uses the same error for unknown emails (no user enumeration)', async () => {

@@ -26,6 +26,7 @@
 - **TDD expected.** Spec files colocated next to source files (`<file>.spec.ts`).
 - **Unit tests:** mock at constructor boundaries — plain object mocks, `as never` casts. No external process required (`pnpm test`).
 - **E2E tests:** require live Docker Compose infra + Node 24 (`pnpm test:e2e`).
+- **CI** (`.github/workflows/ci.yml`): runs `pnpm lint:ci` (no `--fix` — CI must fail on findings, never auto-mutate), `build`, `test`, then compose-based e2e. Triggers: PRs to `main` (any branch) and pushes to `main`/`feat/**`. Keep the workflow's scripts/service names in sync with `package.json` and `docker-compose.yml`.
 - **ESM/jose:** `transformIgnorePatterns` in both `package.json` (unit: `node_modules/(?!(jose)/)`) and `test/jest-e2e.json` (e2e: `node_modules/(?!.*jose.*|.*jwks-rsa.*)`) allow ts-jest to transform these ESM modules. `jwks-rsa` pulls in `jose@6` as a dependency.
 - **`jwks-rsa` mock:** file-scope mocked in `src/auth/guards/auth.guard.spec.ts` only — never in `jest.setup.ts` or globally.
 
