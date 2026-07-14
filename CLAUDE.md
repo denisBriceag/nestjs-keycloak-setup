@@ -24,6 +24,7 @@ pnpm build                  # nest build
 @docs/rules/architecture.md
 @docs/rules/conventions.md
 @docs/rules/authentication.md
+@docs/rules/project-context.md
 
 ## Non-Negotiables
 
